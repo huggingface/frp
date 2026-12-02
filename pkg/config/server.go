@@ -187,9 +187,11 @@ type ServerCommonConf struct {
 	// Dashboard port must be set first.
 	PprofEnable bool `ini:"pprof_enable" json:"pprof_enable"`
 
-	// Logger configuration
+	// Logger configuration. frps posts each login to the logger at
+	// LoggerHost:LoggerPort, and forwards LoggerSubdomain to it.
 	LoggerSubdomain string `ini:"logger_subdomain" json:"logger_subdomain"`
-	LoggerPort int `ini:"logger_port" json:"logger_port"`
+	LoggerHost      string `ini:"logger_host" json:"logger_host"`
+	LoggerPort      int    `ini:"logger_port" json:"logger_port"`
 }
 
 // GetDefaultServerConf returns a server configuration with reasonable
@@ -237,6 +239,7 @@ func GetDefaultServerConf() ServerCommonConf {
 		UDPPacketSize:           1500,
 		PprofEnable:             false,
 		LoggerSubdomain:         "",
+		LoggerHost:              "localhost",
 		LoggerPort:              0,
 	}
 }

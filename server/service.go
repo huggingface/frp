@@ -219,6 +219,7 @@ func NewService(cfg config.ServerCommonConf) (svr *Service, err error) {
 		rp := vhost.NewHTTPReverseProxy(vhost.HTTPReverseProxyOptions{
 			ResponseHeaderTimeoutS: cfg.VhostHTTPTimeout,
 			LoggerSubdomain:        cfg.LoggerSubdomain,
+			LoggerHost:             cfg.LoggerHost,
 			LoggerPort:             cfg.LoggerPort,
 		}, svr.httpVhostRouter)
 		svr.rc.HTTPReverseProxy = rp
@@ -484,9 +485,11 @@ func (svr *Service) RegisterControl(ctlConn net.Conn, loginMsg *msg.Login) (err 
 				return
 			}
 			
-			// Send HTTP request to logger server
-			resp, err := http.Post(
-				fmt.Sprintf("http://localhost:%d/log_connection", svr.cfg.LoggerPort),
+			// Send HTTP request to logger server. The timeout keeps a slow or
+			// unreachable logger from piling up goroutines.
+			client := &http.Client{Timeout: 5 * time.Second}
+			resp, err := client.Post(
+				fmt.Sprintf("http://%s/log_connection", net.JoinHostPort(svr.cfg.LoggerHost, strconv.Itoa(svr.cfg.LoggerPort))),
 				"application/json",
 				bytes.NewBuffer(jsonData),
 			)
