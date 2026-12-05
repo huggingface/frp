@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	frpIo "github.com/fatedier/golib/io"
+	"github.com/golang/snappy"
 
 	"github.com/fatedier/frp/pkg/config"
 	frpNet "github.com/fatedier/frp/pkg/util/net"
@@ -159,12 +160,25 @@ func (pxy *HTTPProxy) GetRealConn(remoteAddr string) (workConn net.Conn, err err
 		}
 	}
 	if pxy.cfg.UseCompression {
-		rwc = frpIo.WithCompression(rwc)
+		rwc = withCompression(rwc)
 	}
 	workConn = frpNet.WrapReadWriteCloserToConn(rwc, tmpConn)
 	workConn = frpNet.WrapStatsConn(workConn, pxy.updateStatsAfterClosedConn)
 	metrics.Server.OpenConnection(pxy.GetName(), pxy.GetConf().GetBaseInfo().ProxyType)
 	return
+}
+
+// withCompression wraps rwc with snappy compression, like frpIo.WithCompression
+// but without its sync.Pool. frpIo.WithCompression puts the snappy reader and
+// writer back into the pool on Close, but net/http can still read or write a
+// work connection from another goroutine after Close. The next work connection
+// then gets the same reader or writer, and two goroutines use one AES-CFB
+// stream: panic "slice bounds out of range" in crypto/cipher.(*cfb).XORKeyStream.
+// struct{ io.Writer } hides snappy.Writer.Close, because frpIo.ReadWriteCloser.Close
+// would call it while another goroutine can still write.
+// Upstream fixed this in fatedier/golib#24 (frp v0.51.2).
+func withCompression(rwc io.ReadWriteCloser) io.ReadWriteCloser {
+	return frpIo.WrapReadWriteCloser(snappy.NewReader(rwc), struct{ io.Writer }{snappy.NewWriter(rwc)}, rwc.Close)
 }
 
 func (pxy *HTTPProxy) updateStatsAfterClosedConn(totalRead, totalWrite int64) {
