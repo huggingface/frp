@@ -1,4 +1,4 @@
-FROM golang:1.19 AS building
+FROM golang:1.27.4 AS building
 
 COPY . /building
 WORKDIR /building
