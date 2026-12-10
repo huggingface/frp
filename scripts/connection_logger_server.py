@@ -1,6 +1,7 @@
 import sqlite3
 import time
 import os
+import ipaddress
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uvicorn
@@ -283,6 +284,17 @@ def read_db_and_plot_connections():
 
     return average_minute, connections_per_minute, average_hour, connections_per_hour, duration_df, num_connections 
 
+def split_address(address):
+    """
+    Split an "ip:port" address into the IP and the port. An IPv6 client has
+    "[2001:db8::1]:5000". A websocket client has the URL of its Origin header
+    ("http://gradio-live.com:7000") instead of an IP.
+    """
+    host, _, port = address.rpartition(":")
+    if not host:
+        return address, ""
+    return host.strip("[]"), port
+
 def get_ip_address_list() -> list[list[str]]:
     """
     Read the connection data from the database and return a list of the last 
@@ -310,17 +322,17 @@ def get_ip_address_list() -> list[list[str]]:
         time_str = datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M:%S')
         
         if event_type == "connect" and remote_addr:
-            ip, port = remote_addr.split(":") if ":" in remote_addr else (remote_addr, "")
+            ip, port = split_address(remote_addr)
             result.append([id, event_type, ip, port, run_id, time_str, lat, lon, country])
         elif event_type == "disconnect" and run_id:
             result.append([id, event_type, "", "", run_id, time_str, lat, lon, country])
         elif event_type == "visit" and visitor_ip:
-            ip, port = visitor_ip.split(":") if ":" in visitor_ip else (visitor_ip, "")
+            ip, port = split_address(visitor_ip)
             result.append([id, event_type, ip, port, "", time_str, lat, lon, country])
         else:
             # Handle legacy data
             if remote_addr:
-                ip, port = remote_addr.split(":") if ":" in remote_addr else (remote_addr, "")
+                ip, port = split_address(remote_addr)
                 result.append([id, event_type, ip, port, run_id or "", time_str, lat, lon, country])
     
     return result
@@ -330,6 +342,11 @@ IP_API_KEY = os.environ.get("IP_API_KEY")
 active_connections = {}
 
 def get_location(ip):
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        # A websocket client: the address is a URL, not an IP.
+        return None
     response = requests.get(f"https://pro.ip-api.com/json/{ip}?key={IP_API_KEY}")
     data = response.json()
     if "bogon" in data:
@@ -600,7 +617,7 @@ map_demo_css = """
 
 """
 
-with gr.Blocks(css=map_demo_css, fill_width=True, fill_height=True) as demo:
+with gr.Blocks(fill_width=True, fill_height=True) as demo:
     with gr.Row():
         with gr.Column():
             minute_bar_plot = gr.BarPlot(x="minute", y="connections", color="metric_type", 
@@ -637,7 +654,9 @@ with demo.route("Map") as ip_route:
         )
     timer = gr.Timer()
 
-complete_app = gr.mount_gradio_app(app, demo, path="/")
+# Gradio 6 takes the CSS of a mounted app from mount_gradio_app() and ignores the css
+# argument of gr.Blocks(). enable_monitoring=False keeps /monitoring/summary closed.
+complete_app = gr.mount_gradio_app(app, demo, path="/", css=map_demo_css, enable_monitoring=False)
 
 if __name__ == "__main__":
     uvicorn.run("connection_logger_server:complete_app", host="127.0.0.1", port=8765) 
