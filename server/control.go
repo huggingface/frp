@@ -147,6 +147,10 @@ type Control struct {
 
 	// sends msg.Kill after maxControlLifetime, stopped by stoper
 	lifetime *time.Timer
+	// closed by stoper, so that a kill in progress gives up its send
+	closing chan struct{}
+	// closed when kill returns
+	killDone chan struct{}
 }
 
 // maxControlLifetime is how long a frpc session can last. After it, frps asks frpc to exit.
@@ -189,6 +193,8 @@ func NewControl(
 		serverCfg:       serverCfg,
 		xl:              xlog.FromContextSafe(ctx),
 		ctx:             ctx,
+		closing:         make(chan struct{}),
+		killDone:        make(chan struct{}),
 	}
 }
 
@@ -213,12 +219,14 @@ func (ctl *Control) Start() {
 	go ctl.stoper()
 }
 
-// kill asks frpc to exit. The send can block when sendCh is full, and it fails without a
-// panic if stoper closes sendCh.
+// kill asks frpc to exit. It gives up when the control closes, and stoper waits for it
+// before it closes sendCh.
 func (ctl *Control) kill() {
-	_ = errors.PanicToError(func() {
-		ctl.sendCh <- &msg.Kill{}
-	})
+	defer close(ctl.killDone)
+	select {
+	case ctl.sendCh <- &msg.Kill{}:
+	case <-ctl.closing:
+	}
 }
 
 func (ctl *Control) RegisterWorkConn(conn net.Conn) error {
@@ -370,7 +378,10 @@ func (ctl *Control) stoper() {
 	}()
 
 	ctl.allShutdown.WaitStart()
-	ctl.lifetime.Stop()
+	close(ctl.closing)
+	if !ctl.lifetime.Stop() {
+		<-ctl.killDone
+	}
 
 	ctl.conn.Close()
 	ctl.readerShutdown.WaitDone()

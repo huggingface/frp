@@ -62,7 +62,8 @@ func TestControlSendsKillAfterMaxLifetime(t *testing.T) {
 }
 
 func TestControlStopsLifetimeTimerWhenClosed(t *testing.T) {
-	ctl, client, msgs := startControl(t, 50*time.Millisecond)
+	// The lifetime is long, so Stop returns false only if stoper stopped the timer.
+	ctl, client, msgs := startControl(t, time.Minute)
 
 	client.Close()
 	ctl.WaitClosed()
@@ -71,5 +72,21 @@ func TestControlStopsLifetimeTimerWhenClosed(t *testing.T) {
 	}
 	for m := range msgs {
 		t.Fatalf("control sent %T to a closed connection", m)
+	}
+}
+
+func TestKillGivesUpWhenControlCloses(t *testing.T) {
+	ctl := &Control{
+		sendCh:   make(chan msg.Message), // nobody reads it, so the send blocks
+		closing:  make(chan struct{}),
+		killDone: make(chan struct{}),
+	}
+	go ctl.kill()
+
+	close(ctl.closing)
+	select {
+	case <-ctl.killDone:
+	case <-time.After(time.Second):
+		t.Fatal("kill still blocks after the control closed")
 	}
 }
