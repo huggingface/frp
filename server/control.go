@@ -145,7 +145,13 @@ type Control struct {
 	xl     *xlog.Logger
 	ctx    context.Context
 	closed bool
+
+	// closed by stoper, so that cleaner stops waiting
+	closedCh chan struct{}
 }
+
+// maxControlLifetime is how long a frpc session can last. After it, frps asks frpc to exit.
+var maxControlLifetime = time.Hour * 24 * 7
 
 func NewControl(
 	ctx context.Context,
@@ -185,6 +191,7 @@ func NewControl(
 		xl:              xlog.FromContextSafe(ctx),
 		ctx:             ctx,
 		closed:          false,
+		closedCh:        make(chan struct{}),
 	}
 }
 
@@ -209,10 +216,19 @@ func (ctl *Control) Start() {
 	go ctl.cleaner()
 }
 
+// cleaner asks frpc to exit when its session reaches maxControlLifetime. It returns as
+// soon as the control closes: a goroutine that slept for the whole lifetime kept every
+// closed control in memory.
 func (ctl *Control) cleaner() {
-	time.Sleep(time.Hour * 24 * 7)
-	if !ctl.closed {
-		ctl.sendCh <- &msg.Kill{}
+	timer := time.NewTimer(maxControlLifetime)
+	defer timer.Stop()
+
+	select {
+	case <-ctl.closedCh:
+	case <-timer.C:
+		_ = errors.PanicToError(func() {
+			ctl.sendCh <- &msg.Kill{}
+		})
 	}
 }
 
@@ -366,6 +382,7 @@ func (ctl *Control) stoper() {
 
 	ctl.allShutdown.WaitStart()
 	ctl.closed = true
+	close(ctl.closedCh)
 
 	ctl.conn.Close()
 	ctl.readerShutdown.WaitDone()
