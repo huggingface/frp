@@ -142,10 +142,19 @@ type Control struct {
 	// Server configuration information
 	serverCfg config.ServerCommonConf
 
-	xl     *xlog.Logger
-	ctx    context.Context
-	closed bool
+	xl  *xlog.Logger
+	ctx context.Context
+
+	// sends msg.Kill after maxControlLifetime, stopped by stoper
+	lifetime *time.Timer
+	// closed by stoper, so that a kill in progress gives up its send
+	closing chan struct{}
+	// closed when kill returns
+	killDone chan struct{}
 }
+
+// maxControlLifetime is how long a frpc session can last. After it, frps asks frpc to exit.
+var maxControlLifetime = time.Hour * 24 * 7
 
 func NewControl(
 	ctx context.Context,
@@ -184,7 +193,8 @@ func NewControl(
 		serverCfg:       serverCfg,
 		xl:              xlog.FromContextSafe(ctx),
 		ctx:             ctx,
-		closed:          false,
+		closing:         make(chan struct{}),
+		killDone:        make(chan struct{}),
 	}
 }
 
@@ -205,14 +215,17 @@ func (ctl *Control) Start() {
 
 	go ctl.manager()
 	go ctl.reader()
+	ctl.lifetime = time.AfterFunc(maxControlLifetime, ctl.kill)
 	go ctl.stoper()
-	go ctl.cleaner()
 }
 
-func (ctl *Control) cleaner() {
-	time.Sleep(time.Hour * 24 * 7)
-	if !ctl.closed {
-		ctl.sendCh <- &msg.Kill{}
+// kill asks frpc to exit. It gives up when the control closes, and stoper waits for it
+// before it closes sendCh.
+func (ctl *Control) kill() {
+	defer close(ctl.killDone)
+	select {
+	case ctl.sendCh <- &msg.Kill{}:
+	case <-ctl.closing:
 	}
 }
 
@@ -365,7 +378,10 @@ func (ctl *Control) stoper() {
 	}()
 
 	ctl.allShutdown.WaitStart()
-	ctl.closed = true
+	close(ctl.closing)
+	if !ctl.lifetime.Stop() {
+		<-ctl.killDone
+	}
 
 	ctl.conn.Close()
 	ctl.readerShutdown.WaitDone()
