@@ -1,55 +1,75 @@
 package server
 
 import (
+	"context"
+	"net"
 	"testing"
 	"time"
 
+	"github.com/fatedier/golib/crypto"
+
+	"github.com/fatedier/frp/pkg/config"
 	"github.com/fatedier/frp/pkg/msg"
+	"github.com/fatedier/frp/server/proxy"
 )
 
-func runCleaner(ctl *Control) chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		ctl.cleaner()
-		close(done)
-	}()
-	return done
-}
-
-func TestCleanerReturnsWhenControlCloses(t *testing.T) {
-	ctl := &Control{sendCh: make(chan msg.Message, 1), closedCh: make(chan struct{})}
-	done := runCleaner(ctl)
-
-	close(ctl.closedCh)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("cleaner still runs after the control closed")
-	}
-	if len(ctl.sendCh) != 0 {
-		t.Fatal("cleaner sent a message to a closed control")
-	}
-}
-
-func TestCleanerKillsControlAfterMaxLifetime(t *testing.T) {
+// startControl starts a control on one end of a pipe. It returns the control and a
+// channel of the messages that the control sends to frpc after the login response.
+func startControl(t *testing.T, lifetime time.Duration) (*Control, net.Conn, <-chan msg.Message) {
 	saved := maxControlLifetime
-	maxControlLifetime = 10 * time.Millisecond
-	defer func() { maxControlLifetime = saved }()
+	maxControlLifetime = lifetime
+	t.Cleanup(func() { maxControlLifetime = saved })
 
-	ctl := &Control{sendCh: make(chan msg.Message, 1), closedCh: make(chan struct{})}
-	done := runCleaner(ctl)
+	cfg := config.GetDefaultServerConf()
+	cfg.HeartbeatTimeout = 0
+	server, client := net.Pipe()
+	ctl := NewControl(context.Background(), nil, proxy.NewManager(), nil, nil, server, &msg.Login{}, cfg)
 
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("cleaner did not return after maxControlLifetime")
-	}
-	select {
-	case m := <-ctl.sendCh:
-		if _, ok := m.(*msg.Kill); !ok {
-			t.Fatalf("cleaner sent %T, want *msg.Kill", m)
+	msgs := make(chan msg.Message, 10)
+	go func() {
+		defer close(msgs)
+		if _, err := msg.ReadMsg(client); err != nil { // the login response is not encrypted
+			return
 		}
-	default:
-		t.Fatal("cleaner did not send msg.Kill")
+		dec := crypto.NewReader(client, []byte(cfg.Token))
+		for {
+			m, err := msg.ReadMsg(dec)
+			if err != nil {
+				return
+			}
+			msgs <- m
+		}
+	}()
+	ctl.Start()
+	return ctl, client, msgs
+}
+
+func TestControlSendsKillAfterMaxLifetime(t *testing.T) {
+	ctl, client, msgs := startControl(t, 50*time.Millisecond)
+	defer func() {
+		client.Close()
+		ctl.WaitClosed()
+	}()
+
+	select {
+	case m := <-msgs:
+		if _, ok := m.(*msg.Kill); !ok {
+			t.Fatalf("control sent %T, want *msg.Kill", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("control did not send msg.Kill after maxControlLifetime")
+	}
+}
+
+func TestControlStopsLifetimeTimerWhenClosed(t *testing.T) {
+	ctl, client, msgs := startControl(t, 50*time.Millisecond)
+
+	client.Close()
+	ctl.WaitClosed()
+	if ctl.lifetime.Stop() {
+		t.Fatal("the lifetime timer still runs after the control closed")
+	}
+	for m := range msgs {
+		t.Fatalf("control sent %T to a closed connection", m)
 	}
 }

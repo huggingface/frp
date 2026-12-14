@@ -142,12 +142,11 @@ type Control struct {
 	// Server configuration information
 	serverCfg config.ServerCommonConf
 
-	xl     *xlog.Logger
-	ctx    context.Context
-	closed bool
+	xl  *xlog.Logger
+	ctx context.Context
 
-	// closed by stoper, so that cleaner stops waiting
-	closedCh chan struct{}
+	// sends msg.Kill after maxControlLifetime, stopped by stoper
+	lifetime *time.Timer
 }
 
 // maxControlLifetime is how long a frpc session can last. After it, frps asks frpc to exit.
@@ -190,8 +189,6 @@ func NewControl(
 		serverCfg:       serverCfg,
 		xl:              xlog.FromContextSafe(ctx),
 		ctx:             ctx,
-		closed:          false,
-		closedCh:        make(chan struct{}),
 	}
 }
 
@@ -212,24 +209,16 @@ func (ctl *Control) Start() {
 
 	go ctl.manager()
 	go ctl.reader()
+	ctl.lifetime = time.AfterFunc(maxControlLifetime, ctl.kill)
 	go ctl.stoper()
-	go ctl.cleaner()
 }
 
-// cleaner asks frpc to exit when its session reaches maxControlLifetime. It returns as
-// soon as the control closes: a goroutine that slept for the whole lifetime kept every
-// closed control in memory.
-func (ctl *Control) cleaner() {
-	timer := time.NewTimer(maxControlLifetime)
-	defer timer.Stop()
-
-	select {
-	case <-ctl.closedCh:
-	case <-timer.C:
-		_ = errors.PanicToError(func() {
-			ctl.sendCh <- &msg.Kill{}
-		})
-	}
+// kill asks frpc to exit. The send can block when sendCh is full, and it fails without a
+// panic if stoper closes sendCh.
+func (ctl *Control) kill() {
+	_ = errors.PanicToError(func() {
+		ctl.sendCh <- &msg.Kill{}
+	})
 }
 
 func (ctl *Control) RegisterWorkConn(conn net.Conn) error {
@@ -381,8 +370,7 @@ func (ctl *Control) stoper() {
 	}()
 
 	ctl.allShutdown.WaitStart()
-	ctl.closed = true
-	close(ctl.closedCh)
+	ctl.lifetime.Stop()
 
 	ctl.conn.Close()
 	ctl.readerShutdown.WaitDone()
