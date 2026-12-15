@@ -142,6 +142,7 @@ func Test_LoadServerCommonConf(t *testing.T) {
 				TCPMuxKeepaliveInterval: 60,
 				TCPKeepAlive:            7200,
 				UDPPacketSize:           1509,
+				LoggerHost:              "localhost",
 
 				HTTPPlugins: map[string]plugin.HTTPPluginOptions{
 					"user-manager": {
@@ -199,6 +200,7 @@ func Test_LoadServerCommonConf(t *testing.T) {
 				UserConnTimeout:         10,
 				HTTPPlugins:             make(map[string]plugin.HTTPPluginOptions),
 				UDPPacketSize:           1500,
+				LoggerHost:              "localhost",
 			},
 		},
 	}

@@ -219,7 +219,7 @@ func NewService(cfg config.ServerCommonConf) (svr *Service, err error) {
 		rp := vhost.NewHTTPReverseProxy(vhost.HTTPReverseProxyOptions{
 			ResponseHeaderTimeoutS: cfg.VhostHTTPTimeout,
 			LoggerSubdomain:        cfg.LoggerSubdomain,
-			LoggerPort:             cfg.LoggerPort,
+			LoggerAddr:             cfg.LoggerAddr(),
 		}, svr.httpVhostRouter)
 		svr.rc.HTTPReverseProxy = rp
 
@@ -469,33 +469,12 @@ func (svr *Service) RegisterControl(ctlConn net.Conn, loginMsg *msg.Login) (err 
 	}
 
 	// Log connection to logger server if configured
-	if svr.cfg.LoggerSubdomain != "" && svr.cfg.LoggerPort > 0 {
-		remoteAddr := ctlConn.RemoteAddr().String()
-		go func() {
-			// Create JSON payload
-			payload := map[string]string{
-				"event_type": "connect",
-				"remote_addr": remoteAddr,
-				"run_id": loginMsg.RunID,
-			}
-			jsonData, err := json.Marshal(payload)
-			if err != nil {
-				log.Warn("Failed to marshal connection data: %v", err)
-				return
-			}
-			
-			// Send HTTP request to logger server
-			resp, err := http.Post(
-				fmt.Sprintf("http://localhost:%d/log_connection", svr.cfg.LoggerPort),
-				"application/json",
-				bytes.NewBuffer(jsonData),
-			)
-			if err != nil {
-				log.Warn("Failed to log connection: %v", err)
-				return
-			}
-			defer resp.Body.Close()
-		}()
+	if svr.cfg.LoggerAddr() != "" {
+		go svr.postLoggerEvent(map[string]string{
+			"event_type":  "connect",
+			"remote_addr": ctlConn.RemoteAddr().String(),
+			"run_id":      loginMsg.RunID,
+		})
 	}
 
 	ctl := NewControl(ctx, svr.rc, svr.pxyManager, svr.pluginManager, svr.authVerifier, ctlConn, loginMsg, svr.cfg)
@@ -513,34 +492,39 @@ func (svr *Service) RegisterControl(ctlConn net.Conn, loginMsg *msg.Login) (err 
 		ctl.WaitClosed()
 		
 		// Log disconnection if logger is configured
-		if svr.cfg.LoggerSubdomain != "" && svr.cfg.LoggerPort > 0 {
-			go func() {
-				payload := map[string]string{
-					"event_type": "disconnect",
-					"run_id": loginMsg.RunID,
-				}
-				jsonData, err := json.Marshal(payload)
-				if err != nil {
-					log.Warn("Failed to marshal disconnection data: %v", err)
-					return
-				}
-				
-				resp, err := http.Post(
-					fmt.Sprintf("http://localhost:%d/log_connection", svr.cfg.LoggerPort),
-					"application/json",
-					bytes.NewBuffer(jsonData),
-				)
-				if err != nil {
-					log.Warn("Failed to log disconnection: %v", err)
-					return
-				}
-				defer resp.Body.Close()
-			}()
+		if svr.cfg.LoggerAddr() != "" {
+			go svr.postLoggerEvent(map[string]string{
+				"event_type": "disconnect",
+				"run_id":     loginMsg.RunID,
+			})
 		}
-		
+
 		svr.ctlManager.Del(loginMsg.RunID, ctl)
 	}()
 	return
+}
+
+// loggerClient posts the login and logout events. Its timeout keeps a slow or
+// unreachable logger from piling up goroutines.
+var loggerClient = &http.Client{Timeout: 5 * time.Second}
+
+// postLoggerEvent sends one login or logout event to the connection logger.
+func (svr *Service) postLoggerEvent(payload map[string]string) {
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		log.Warn("Failed to marshal %s data: %v", payload["event_type"], err)
+		return
+	}
+	resp, err := loggerClient.Post(
+		fmt.Sprintf("http://%s/log_connection", svr.cfg.LoggerAddr()),
+		"application/json",
+		bytes.NewBuffer(jsonData),
+	)
+	if err != nil {
+		log.Warn("Failed to log %s: %v", payload["event_type"], err)
+		return
+	}
+	resp.Body.Close()
 }
 
 // RegisterWorkConn register a new work connection to control and proxies need it.
