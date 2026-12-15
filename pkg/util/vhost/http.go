@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -41,8 +40,7 @@ var ErrNoRouteFound = errors.New("no route found")
 type HTTPReverseProxyOptions struct {
 	ResponseHeaderTimeoutS int64
 	LoggerSubdomain        string
-	LoggerHost             string
-	LoggerPort             int
+	LoggerAddr             string
 }
 
 type HTTPReverseProxy struct {
@@ -53,8 +51,7 @@ type HTTPReverseProxy struct {
 	
 	// Logger configuration
 	loggerSubdomain string
-	loggerHost      string
-	loggerPort      int
+	loggerAddr      string
 }
 
 func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *HTTPReverseProxy {
@@ -65,8 +62,7 @@ func NewHTTPReverseProxy(option HTTPReverseProxyOptions, vhostRouter *Routers) *
 		responseHeaderTimeout: time.Duration(option.ResponseHeaderTimeoutS) * time.Second,
 		vhostRouter:           vhostRouter,
 		loggerSubdomain:       option.LoggerSubdomain,
-		loggerHost:            option.LoggerHost,
-		loggerPort:            option.LoggerPort,
+		loggerAddr:            option.LoggerAddr,
 	}
 	proxy := &httputil.ReverseProxy{
 		// Modify incoming requests by route policies.
@@ -174,8 +170,8 @@ func (rp *HTTPReverseProxy) GetHeaders(domain, location, routeByHTTPUser string)
 // CreateConnection create a new connection by route config
 func (rp *HTTPReverseProxy) CreateConnection(domain, location, routeByHTTPUser string, remoteAddr string) (net.Conn, error) {
 	// Check if this is the logger subdomain and if logger is configured
-	if rp.loggerSubdomain != "" && domain == rp.loggerSubdomain && rp.loggerPort > 0 {
-		return net.Dial("tcp", net.JoinHostPort(rp.loggerHost, strconv.Itoa(rp.loggerPort)))
+	if rp.loggerAddr != "" && domain == rp.loggerSubdomain {
+		return net.Dial("tcp", rp.loggerAddr)
 	}
 
 	vr, ok := rp.getVhost(domain, location, routeByHTTPUser)

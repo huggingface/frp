@@ -16,6 +16,8 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -297,6 +299,15 @@ func UnmarshalServerConfFromIni(source interface{}) (ServerCommonConf, error) {
 	common.HTTPPlugins = pluginOpts
 
 	return common, nil
+}
+
+// LoggerAddr returns the host:port of the connection logger, or "" when the
+// logger is not configured.
+func (cfg *ServerCommonConf) LoggerAddr() string {
+	if cfg.LoggerSubdomain == "" || cfg.LoggerPort <= 0 {
+		return ""
+	}
+	return net.JoinHostPort(cfg.LoggerHost, strconv.Itoa(cfg.LoggerPort))
 }
 
 func (cfg *ServerCommonConf) Complete() {
